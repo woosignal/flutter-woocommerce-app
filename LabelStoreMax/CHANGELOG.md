@@ -1,4 +1,4 @@
-## [Unreleased]
+## [9.2.0] - 2026-12-18
 
 * **Security: PayPal no longer puts your PayPal secret in the app.** The app
   used to call PayPal itself with `PAYPAL_SECRET_KEY` from `.env`, and
