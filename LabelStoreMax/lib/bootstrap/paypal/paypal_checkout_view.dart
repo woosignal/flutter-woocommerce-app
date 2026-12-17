@@ -2,24 +2,27 @@ import 'package:flutter/material.dart';
 import '/bootstrap/paypal/paypal_service.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
+/// Takes the buyer through PayPal in a web view.
+///
+/// WooSignal creates the payment, PayPal shows the buyer the approval page,
+/// and when PayPal sends them to the return URL WooSignal executes it. The
+/// app never holds PayPal credentials.
 class PaypalCheckoutView extends StatefulWidget {
   final Function onSuccess, onCancel, onError;
-  final String? note, clientId, secretKey;
+  final String? note;
 
   final Widget? loadingIndicator;
-  final List? transactions;
-  final bool? sandboxMode;
+  final List<Map<String, dynamic>> transactions;
+  final PaypalServices? services;
   const PaypalCheckoutView({
     super.key,
     required this.onSuccess,
     required this.onError,
     required this.onCancel,
     required this.transactions,
-    required this.clientId,
-    required this.secretKey,
-    this.sandboxMode = false,
     this.note = '',
     this.loadingIndicator,
+    this.services,
   });
 
   @override
@@ -30,60 +33,35 @@ class PaypalCheckoutView extends StatefulWidget {
 
 class PaypalCheckoutViewState extends State<PaypalCheckoutView> {
   String? checkoutUrl;
-  String navUrl = '';
-  String executeUrl = '';
-  String accessToken = '';
-  bool loading = true;
-  bool pageloading = true;
-  bool loadingError = false;
+  String paymentId = '';
+  String returnURL = '';
+  String cancelURL = '';
+  bool executing = false;
   late PaypalServices services;
-  int pressed = 0;
   double progress = 0;
-  final String returnURL =
-      'https://www.youtube.com/channel/UC9a1yj1xV2zeyiFPZ1gGYGw';
-  final String cancelURL = 'https://www.facebook.com/tharwat.samy.9';
 
   late InAppWebViewController webView;
 
-  Map getOrderParams() {
-    Map<String, dynamic> temp = {
-      "intent": "sale",
-      "payer": {"payment_method": "paypal"},
-      "transactions": widget.transactions,
-      "note_to_payer": widget.note,
-      "redirect_urls": {"return_url": returnURL, "cancel_url": cancelURL}
-    };
-    return temp;
-  }
-
   @override
   void initState() {
-    services = PaypalServices(
-      sandboxMode: widget.sandboxMode!,
-      clientId: widget.clientId!,
-      secretKey: widget.secretKey!,
-    );
+    services = widget.services ?? PaypalServices();
 
     super.initState();
     Future.delayed(Duration.zero, () async {
       try {
-        Map getToken = await services.getAccessToken();
+        final Map res = await services.createPaypalPayment(
+            widget.transactions,
+            note: widget.note);
 
-        if (getToken['token'] != null) {
-          accessToken = getToken['token'];
-          final Map body = getOrderParams();
-          final Map res = await services.createPaypalPayment(body, accessToken);
-
-          if (res["approvalUrl"] != null) {
-            setState(() {
-              checkoutUrl = res["approvalUrl"];
-              executeUrl = res["executeUrl"];
-            });
-          } else {
-            widget.onError(res);
-          }
+        if (res['error'] == false) {
+          setState(() {
+            checkoutUrl = res["approvalUrl"];
+            paymentId = res["paymentId"];
+            returnURL = res["returnUrl"];
+            cancelURL = res["cancelUrl"];
+          });
         } else {
-          widget.onError("${getToken['message']}");
+          widget.onError(res);
         }
       } catch (e) {
         widget.onError(e);
@@ -109,11 +87,11 @@ class PaypalCheckoutViewState extends State<PaypalCheckoutView> {
               shouldOverrideUrlLoading: (controller, navigationAction) async {
                 final WebUri? url = navigationAction.request.url;
 
-                if (url.toString().contains(returnURL)) {
+                if (url.toString().startsWith(returnURL)) {
                   exceutePayment(url, context);
                   return NavigationActionPolicy.CANCEL;
                 }
-                if (url.toString().contains(cancelURL)) {
+                if (url.toString().startsWith(cancelURL)) {
                   return NavigationActionPolicy.CANCEL;
                 } else {
                   return NavigationActionPolicy.ALLOW;
@@ -124,11 +102,6 @@ class PaypalCheckoutViewState extends State<PaypalCheckoutView> {
               initialSettings: InAppWebViewSettings(
                 useShouldOverrideUrlLoading: true,
               ),
-              // initialOptions: InAppWebViewGroupOptions(
-              //   crossPlatform: InAppWebViewOptions(
-              //     useShouldOverrideUrlLoading: true,
-              //   ),
-              // ),
               onWebViewCreated: (InAppWebViewController controller) {
                 webView = controller;
               },
@@ -171,9 +144,14 @@ class PaypalCheckoutViewState extends State<PaypalCheckoutView> {
   }
 
   void exceutePayment(Uri? url, BuildContext context) {
+    // The web view can report the return URL more than once; only execute
+    // the payment once.
+    if (executing) return;
+
     final String? payerID = url!.queryParameters['PayerID'];
     if (payerID != null) {
-      services.executePayment(executeUrl, payerID, accessToken).then(
+      executing = true;
+      services.executePayment(paymentId, payerID).then(
         (id) {
           if (id['error'] == false) {
             widget.onSuccess(id);

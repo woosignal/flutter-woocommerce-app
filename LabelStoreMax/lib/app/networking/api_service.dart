@@ -6,9 +6,9 @@ import 'package:nylo_framework/nylo_framework.dart';
 | Define your API endpoints
 |
 | Note: Label StoreMax talks to WooCommerce through the `woosignal` package and
-| to WordPress through `wp_json_api`, so this service only handles the few
-| requests the app makes itself (currently PayPal, see
-| bootstrap/paypal/paypal_service.dart).
+| to WordPress through `wp_json_api`, so this service is for any requests you
+| add yourself. (PayPal goes through WooSignal: see
+| bootstrap/paypal/paypal_service.dart.)
 |
 | Learn more https://nylo.dev/docs/7.x/networking
 |-------------------------------------------------------------------------- */
@@ -18,8 +18,8 @@ class ApiService extends NyApiService {
       : super(
           decoders: modelDecoders,
           // Debug builds only. NetworkLogger writes with print(), which is not
-          // stripped from a release build, and the requests this service makes
-          // carry the PayPal Basic auth header and access tokens.
+          // stripped from a release build, and requests can carry auth headers
+          // and tokens.
           useNetworkLogger: getEnv('APP_DEBUG', defaultValue: false) == true,
           // baseOptions: (BaseOptions baseOptions) {
           //   return baseOptions

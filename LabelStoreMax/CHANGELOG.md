@@ -1,3 +1,17 @@
+## [Unreleased]
+
+* **Security: PayPal no longer puts your PayPal secret in the app.** The app
+  used to call PayPal itself with `PAYPAL_SECRET_KEY` from `.env`, and
+  anything in `.env` is compiled into the app, where it can be extracted from
+  a build. WooSignal now creates and executes PayPal payments with the PayPal
+  client ID and secret saved for your store on
+  [woosignal.com](https://woosignal.com/dashboard), and the app only asks it
+  to. `PAYPAL_CLIENT_ID`, `PAYPAL_SECRET_KEY` and `PAYPAL_LIVE_MODE` are
+  removed from `.env`: choose sandbox or live in the WooSignal dashboard.
+* If you released an app with a PayPal secret in `.env`, create a new secret
+  in your PayPal developer dashboard and delete the old one.
+* Requires `woosignal` 4.7.0.
+
 ## [9.1.0] - 2026-10-12
 
 * Order history and personal notifications now send the logged in customer's

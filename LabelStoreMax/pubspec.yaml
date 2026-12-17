@@ -29,7 +29,7 @@ dependencies:
   google_fonts: ^8.2.1
   intl: ^0.20.3
   nylo_framework: ^7.1.30
-  woosignal: ^4.6.0
+  woosignal: ^4.7.0
   # 5.x requires the WP JSON API WordPress plugin 5.0+ (`wpapp/v4` API).
   wp_json_api: ^5.0.2
   cached_network_image: ^4.0.0

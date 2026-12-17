@@ -67,7 +67,7 @@ void main() {
 
   nyGroup('API Mocking', () {
     nyTest('responses can be mocked by URL pattern', () async {
-      NyMockApi.respond('/v1/oauth2/token', {'access_token': 'test-token'});
+      NyMockApi.respond('/v3/app', {'status': '200'});
 
       expect(NyMockApi.patternCount, greaterThan(0));
     });

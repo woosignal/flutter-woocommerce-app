@@ -11,18 +11,18 @@ import 'package:flutter_app/bootstrap/helpers.dart';
 import 'package:flutter_app/bootstrap/data/order_wc.dart';
 import 'package:flutter_app/bootstrap/paypal/paypal_service.dart';
 import 'package:flutter_app/config/payment_gateways.dart';
-import 'package:woosignal/models/payload/order_wc.dart';
-import 'package:woosignal/models/response/woosignal_app.dart';
+import 'package:woosignal/woosignal.dart';
+import 'package:flutter_app/bootstrap/env.g.dart';
 import 'support/boot_test_app.dart';
 import 'support/fixtures.dart';
 
 /// Payment tests.
 ///
 /// The gateway list, the mapping from a gateway name to the id WooCommerce
-/// records, and the three PayPal requests. Nothing here reaches PayPal: the
-/// two payment calls go through the client the service is constructed with,
-/// and the token call - which the framework's own client owns - is covered on
-/// its failure path only.
+/// records, and the two PayPal requests. The app asks WooSignal to create and
+/// execute PayPal payments (WooSignal holds the store's PayPal secret), and
+/// nothing here leaves the process: WooSignal's replies are stubbed on the
+/// SDK's Dio client.
 void main() {
   NyTest.init();
 
@@ -36,20 +36,18 @@ void main() {
     await clearCart();
   });
 
-  /// A PayPal service whose payment calls answer with [responder] instead of
-  /// going out.
+  /// A PayPal service whose requests to WooSignal are answered by
+  /// [responder] instead of going out.
   PaypalServices paypalWith(
       Future<ResponseBody> Function(RequestOptions options) responder) {
-    Dio client = Dio();
-    client.httpClientAdapter = _StubAdapter(responder);
-    return PaypalServices(
-        clientId: "test-client",
-        secretKey: "test-secret",
-        sandboxMode: true,
-        client: client);
+    Dio dio = WooSignal.instance.apiProvider.dio;
+    HttpClientAdapter original = dio.httpClientAdapter;
+    dio.httpClientAdapter = _StubAdapter(responder);
+    addTearDown(() => dio.httpClientAdapter = original);
+    return PaypalServices();
   }
 
-  /// A JSON body, as PayPal would send it.
+  /// A JSON body, as WooSignal would send it.
   ResponseBody jsonBody(Object data, {int statusCode = 200}) =>
       ResponseBody.fromString(jsonEncode(data), statusCode,
           headers: {
@@ -141,6 +139,15 @@ void main() {
   nyGroup('the PayPal transaction id', () {
     // WooSignal verifies this id with PayPal before it marks the order paid.
 
+    nyTest('is the sale id WooSignal hands back, when there is one', () async {
+      expect(
+          payPalTransactionId({
+            'saleId': "5TY12345AB678901C",
+            'data': {'id': "PAYID-TEST"}
+          }),
+          "5TY12345AB678901C");
+    });
+
     nyTest('is the sale id from the executed payment', () async {
       expect(
           payPalTransactionId({
@@ -205,185 +212,136 @@ void main() {
     });
   });
 
-  nyGroup('the PayPal access token', () {
-    // The token call goes out through `ApiService`, whose Dio client the
-    // framework builds and owns - `NyMockApi.register` is not consulted by
-    // `NyApiService` in 7.28.0, and `initDio` does not reach the adapter - so
-    // there is no way to hand it a response from a test. What is reachable is
-    // the failure path, which is the part that was reworked: with no network
-    // the call must come back with a readable message that does not blame the
-    // merchant's credentials.
-
-    nyTest('an unreachable PayPal is reported, not blamed on the merchant',
-        () async {
-      Map result =
-          await paypalWith((_) async => jsonBody({})).getAccessToken();
-
-      expect(result['error'], isTrue);
-      expect(result['message'], isA<String>());
-      expect(result['message'],
-          isNot("Your PayPal credentials seems incorrect"),
-          reason: 'a connection failure is not a credentials problem - saying '
-              'so sends a merchant hunting a config error that is not there');
-    });
-
-    nyTest('the failure message never leaks an exception into the UI',
-        () async {
-      Map result =
-          await paypalWith((_) async => jsonBody({})).getAccessToken();
-
-      expect(result['message'], isNot(contains("Exception")));
-      expect(result['message'], isNot(contains("DioException")));
-      expect(result.containsKey('token'), isFalse);
-    });
-
-    nyTest('live mode and sandbox mode use different hosts', () async {
-      // Nothing observable from the token call itself, so the two services are
-      // compared on what they were built with.
-      PaypalServices sandbox = PaypalServices(
-          clientId: "c", secretKey: "s", sandboxMode: true);
-      PaypalServices live = PaypalServices(
-          clientId: "c", secretKey: "s", sandboxMode: false);
-
-      expect(sandbox.sandboxMode, isTrue);
-      expect(live.sandboxMode, isFalse);
-    });
-  });
-
   nyGroup('creating a PayPal payment', () {
-    nyTest('picks the approval and execute links out of the response',
+    nyTest('asks WooSignal, never PayPal, with no PayPal credentials',
         () async {
-      Map result = await paypalWith((_) async => jsonBody({
-            'id': "PAY-TEST",
-            'links': [
-              {'rel': "self", 'href': "https://api.test/self"},
-              {'rel': "approval_url", 'href': "https://paypal.test/approve"},
-              {'rel': "execute", 'href': "https://api.test/execute"},
-            ]
-          })).createPaypalPayment({'intent': "sale"}, "A21AA-test-token");
+      late RequestOptions sent;
+      Map result = await paypalWith((RequestOptions options) async {
+        sent = options;
+        return jsonBody({
+          'status': "200",
+          'result': {
+            'payment_id': "PAYID-TEST",
+            'approval_url': "https://paypal.test/approve",
+            'return_url': "https://api.woosignal.com/v3/paypal/return",
+            'cancel_url': "https://api.woosignal.com/v3/paypal/cancel",
+          }
+        });
+      }).createPaypalPayment([
+        {
+          'amount': {'total': "25.00", 'currency': "GBP"}
+        }
+      ], note: "Thanks");
 
-      // The approval link is where the buyer is sent; the execute link is what
-      // captures the money afterwards.
+      expect(result['error'], isFalse);
+      expect(result['paymentId'], "PAYID-TEST");
       expect(result['approvalUrl'], "https://paypal.test/approve");
-      expect(result['executeUrl'], "https://api.test/execute");
+      expect(result['returnUrl'], "https://api.woosignal.com/v3/paypal/return");
+      expect(result['cancelUrl'], "https://api.woosignal.com/v3/paypal/cancel");
+
+      expect(sent.uri.host, "api.woosignal.com");
+      expect(sent.uri.path, "/v3/paypal/payment");
+      expect(sent.headers['Authorization'], startsWith("Bearer "));
+      expect(jsonDecode((sent.data as Map)['data'] as String), {
+        'transactions': [
+          {
+            'amount': {'total': "25.00", 'currency': "GBP"}
+          }
+        ],
+        'note_to_payer': "Thanks",
+      });
     });
 
-    nyTest('copes with a response that is missing one of the links', () async {
+    nyTest('reports a refusal from WooSignal without leaking it', () async {
       Map result = await paypalWith((_) async => jsonBody({
-            'links': [
-              {'rel': "approval_url", 'href': "https://paypal.test/approve"},
-            ]
-          })).createPaypalPayment({}, "token");
-
-      expect(result['approvalUrl'], "https://paypal.test/approve");
-      expect(result['executeUrl'], "");
-    });
-
-    nyTest('gives back nothing when there are no links at all', () async {
-      Map result = await paypalWith((_) async => jsonBody({'id': "PAY-TEST"}))
-          .createPaypalPayment({}, "token");
-
-      expect(result, isEmpty);
-    });
-
-    nyTest('reports a rejected payment without leaking the exception',
-        () async {
-      Map result = await paypalWith((_) async =>
-              jsonBody({'name': "VALIDATION_ERROR"}, statusCode: 400))
-          .createPaypalPayment({}, "token");
+            'status': "paypal_disabled",
+            'message': "PayPal is not enabled for this store"
+          }, statusCode: 403))
+          .createPaypalPayment([
+        {'amount': {}}
+      ]);
 
       expect(result['error'], isTrue);
       expect(result['message'], "Payment Failed.");
-      // The body is kept for the log, not for the customer.
-      expect(result['data'], isNotNull);
+      expect(result['status'], "paypal_disabled");
     });
 
-    nyTest('sends the token as a bearer header', () async {
-      late RequestOptions sent;
-      await paypalWith((RequestOptions options) async {
-        sent = options;
-        return jsonBody({});
-      }).createPaypalPayment({'intent': "sale"}, "A21AA-test-token");
+    nyTest('reports a payment WooSignal created without an approval link',
+        () async {
+      Map result = await paypalWith(
+              (_) async => jsonBody({'status': "200", 'result': {}}))
+          .createPaypalPayment([
+        {'amount': {}}
+      ]);
 
-      expect(sent.headers['Authorization'], "Bearer A21AA-test-token");
-      expect(sent.path, contains("/v1/payments/payment"));
-      // sandboxMode: true, so it must not hit the live endpoint.
-      expect(sent.path, contains("sandbox"));
+      expect(result['error'], isTrue);
+    });
+
+    nyTest('an unreachable WooSignal is an error, not a crash', () async {
+      Map result = await paypalWith((_) async => throw StateError("offline"))
+          .createPaypalPayment([
+        {'amount': {}}
+      ]);
+
+      expect(result['error'], isTrue);
+      expect(result['message'], "Payment Failed.");
     });
   });
 
   nyGroup('capturing a PayPal payment', () {
-    nyTest('reports success and hands back the body', () async {
-      Map result = await paypalWith((_) async =>
-              jsonBody({'id': "PAY-TEST", 'state': "approved"}))
-          .executePayment("https://api.test/execute", "PAYER-1", "token");
+    nyTest('hands back the executed payment and its sale id', () async {
+      late RequestOptions sent;
+      Map result = await paypalWith((RequestOptions options) async {
+        sent = options;
+        return jsonBody({
+          'status': "200",
+          'result': {
+            'sale_id': "5TY12345AB678901C",
+            'payment': {'id': "PAYID-TEST", 'state': "approved"}
+          }
+        });
+      }).executePayment("PAYID-TEST", "PAYER1");
 
       expect(result['error'], isFalse);
       expect(result['message'], "Success");
       expect(result['data']['state'], "approved");
+      expect(result['saleId'], "5TY12345AB678901C");
+      expect(payPalTransactionId(result), "5TY12345AB678901C");
+
+      expect(sent.uri.path, "/v3/paypal/payment/PAYID-TEST/execute");
+      expect(jsonDecode((sent.data as Map)['data'] as String),
+          {'payer_id': "PAYER1"});
     });
 
     nyTest('reports a refused capture', () async {
-      Map result = await paypalWith(
-              (_) async => jsonBody({'name': "INSTRUMENT_DECLINED"},
-                  statusCode: 400))
-          .executePayment("https://api.test/execute", "PAYER-1", "token");
+      Map result = await paypalWith((_) async => jsonBody({
+            'status': "paypal_error",
+            'message': "Payer has not approved payment"
+          }, statusCode: 502))
+          .executePayment("PAYID-TEST", "PAYER1");
 
       expect(result['error'], isTrue);
       expect(result['message'], "Payment Failed.");
-      expect(result['data'], isNotNull);
+      expect(result['data'], isNull);
     });
 
     nyTest('never puts a raw exception in the message the customer reads',
         () async {
-      // A raw exception object here used to be rendered straight into the UI.
       Map result = await paypalWith((_) async => throw StateError("boom"))
-          .executePayment("https://api.test/execute", "PAYER-1", "token");
+          .executePayment("PAYID-TEST", "PAYER1");
 
       expect(result['error'], isTrue);
-      expect(result['message'], isA<String>());
       expect(result['message'], "Payment Failed.");
       expect(result['message'], isNot(contains("Exception")));
-    });
-
-    nyTest('posts the payer id to the execute url it was given', () async {
-      late RequestOptions sent;
-      await paypalWith((RequestOptions options) async {
-        sent = options;
-        return jsonBody({});
-      }).executePayment("https://api.test/execute", "PAYER-1", "token");
-
-      expect(sent.path, "https://api.test/execute");
-      expect(jsonDecode(sent.data as String), {"payer_id": "PAYER-1"});
-      expect(sent.headers['Authorization'], "Bearer token");
     });
   });
 
   nyGroup('the PayPal credentials', () {
-    nyTest('come from .env, and ship empty so a merchant fills them in',
-        () async {
-      expect(getEnv('PAYPAL_CLIENT_ID'), "");
-      expect(getEnv('PAYPAL_SECRET_KEY'), "");
-      // Sandbox until the merchant says otherwise.
-      expect(getEnv('PAYPAL_LIVE_MODE'), isFalse);
-    });
-
-    nyTest('live mode picks the live endpoint', () async {
-      late RequestOptions sent;
-      Dio client = Dio();
-      client.httpClientAdapter = _StubAdapter((RequestOptions options) async {
-        sent = options;
-        return jsonBody({});
-      });
-
-      await PaypalServices(
-              clientId: "c",
-              secretKey: "s",
-              sandboxMode: false,
-              client: client)
-          .createPaypalPayment({}, "token");
-
-      expect(sent.path, startsWith("https://api.paypal.com"));
+    nyTest('are not in the app at all', () async {
+      // Anything in .env is compiled into the app. The PayPal secret lives on
+      // WooSignal, which makes the PayPal calls.
+      expect(Env.containsKey('PAYPAL_SECRET_KEY'), isFalse);
+      expect(Env.containsKey('PAYPAL_CLIENT_ID'), isFalse);
     });
   });
 }
